@@ -14,6 +14,24 @@ import '@fontsource/victor-mono/latin-400.css';
 import '@fontsource/victor-mono/latin-700.css';
 import '@fontsource/space-mono/latin-400.css';
 import '@fontsource/space-mono/latin-700.css';
+import '@fontsource/ubuntu-mono/latin-400.css';
+import '@fontsource/ubuntu-mono/latin-700.css';
+import '@fontsource/inconsolata/latin-400.css';
+import '@fontsource/inconsolata/latin-700.css';
+import '@fontsource/roboto-mono/latin-400.css';
+import '@fontsource/roboto-mono/latin-700.css';
+import '@fontsource/red-hat-mono/latin-400.css';
+import '@fontsource/red-hat-mono/latin-700.css';
+import '@fontsource/martian-mono/latin-400.css';
+import '@fontsource/martian-mono/latin-700.css';
+import '@fontsource/anonymous-pro/latin-400.css';
+import '@fontsource/anonymous-pro/latin-700.css';
+import '@fontsource/courier-prime/latin-400.css';
+import '@fontsource/courier-prime/latin-700.css';
+// Retro / pixel faces (regular only; bold is synthesized).
+import '@fontsource/press-start-2p/latin-400.css';
+import '@fontsource/vt323/latin-400.css';
+import '@fontsource/share-tech-mono/latin-400.css';
 
 export const FONTS = [
   'Cascadia Mono',
@@ -25,6 +43,16 @@ export const FONTS = [
   'Source Code Pro',
   'Victor Mono',
   'Space Mono',
+  'Ubuntu Mono',
+  'Inconsolata',
+  'Roboto Mono',
+  'Red Hat Mono',
+  'Martian Mono',
+  'Anonymous Pro',
+  'Courier Prime',
+  'Press Start 2P',
+  'VT323',
+  'Share Tech Mono',
   'Consolas',
 ];
 

@@ -30,11 +30,15 @@ function Global:prompt {
     $path = $loc.ProviderPath
     if ($loc.Provider.Name -eq 'FileSystem') { $out += "$e]9;9;`"$path`"$b" }
 
+    # Inside home: path shown relative to it (no ~); home itself reads "home".
     $display = $path
-    if ($HOME -and $path.StartsWith($HOME, 'OrdinalIgnoreCase')) { $display = '~' + $path.Substring($HOME.Length) }
+    $atHome = $HOME -and $path.TrimEnd('\') -eq $HOME.TrimEnd('\')
+    if ($atHome) { $display = 'home' }
+    elseif ($HOME -and $path.StartsWith("$HOME\", 'OrdinalIgnoreCase')) { $display = $path.Substring($HOME.Length + 1) }
     $parts = $display -split '[\\/]' | Where-Object { $_ }
     $leaf = if ($parts) { $parts[-1] } else { $display }
-    $out += "$e]0;$leaf$b"
+    $title = if ($atHome) { '~' } else { $leaf } # MABO shows ~ as "New Terminal"
+    $out += "$e]0;$title$b"
     $parent = if ($parts.Count -gt 1) { ($parts[0..($parts.Count - 2)] -join '/') + '/' } else { '' }
 
     $out += "$dim$parent$r$blue$bold$leaf$r"
@@ -45,3 +49,4 @@ function Global:prompt {
     $arrow = if ($ok) { "$e[32m❯$r" } else { "$e[31m❯$r" }
     $out + "`n$arrow $e]133;B$b"
 }
+

@@ -9,7 +9,7 @@ use std::io::{BufWriter, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -17,10 +17,21 @@ use tauri_plugin_opener::OpenerExt;
 
 const INTEGRATION_PS1: &str = include_str!("integration.ps1");
 
+/// Where a terminal's output goes: the window showing it, plus recent output so another
+/// window can take the terminal over (tab dragged out) and repaint it.
+struct Sink {
+    chan: Channel<String>,
+    history: String,
+}
+
+/// ponytail: 1 MB replay buffer per terminal; older output is lost on a tab move.
+const HISTORY_BYTES: usize = 1 << 20;
+
 struct Pty {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    sink: Arc<Mutex<Sink>>,
 }
 
 #[derive(Default)]
@@ -63,6 +74,7 @@ fn shell_command(cwd: Option<&str>) -> Result<CommandBuilder, String> {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "mabo");
+    cmd.env("MABO_VERSION", env!("CARGO_PKG_VERSION"));
     Ok(cmd)
 }
 
@@ -84,16 +96,21 @@ fn pty_spawn(
     let mut reader = pair.master.try_clone_reader().map_err(err)?;
     let writer = pair.master.take_writer().map_err(err)?;
     let killer = child.clone_killer();
-    ptys.0.lock().unwrap().insert(id, Pty { writer, master: pair.master, killer });
+    let sink = Arc::new(Mutex::new(Sink { chan: on_data, history: String::new() }));
+    ptys.0.lock().unwrap().insert(id, Pty { writer, master: pair.master, killer, sink: sink.clone() });
 
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         let mut carry = Vec::new();
         while let Ok(n @ 1..) = reader.read(&mut buf) {
             let text = util::decode_utf8(&mut carry, &buf[..n]);
-            if !text.is_empty() && on_data.send(text).is_err() {
-                break;
+            if text.is_empty() {
+                continue;
             }
+            let mut sink = sink.lock().unwrap();
+            util::push_capped(&mut sink.history, &text, HISTORY_BYTES);
+            // A closed window just misses output until another one attaches.
+            let _ = sink.chan.send(text);
         }
     });
     // ConPTY keeps the reader open after the shell exits, so watch the child instead
@@ -103,6 +120,16 @@ fn pty_spawn(
         app.state::<Ptys>().0.lock().unwrap().remove(&id);
         let _ = app.emit("pty-exit", id);
     });
+    Ok(())
+}
+
+/// Points a running terminal at a new window (tab dragged out) and replays its recent output.
+#[tauri::command]
+fn pty_attach(ptys: State<Ptys>, id: u32, on_data: Channel<String>) -> Result<(), String> {
+    let map = ptys.0.lock().unwrap();
+    let mut sink = map.get(&id).ok_or("no such terminal")?.sink.lock().unwrap();
+    on_data.send(sink.history.clone()).map_err(err)?;
+    sink.chan = on_data;
     Ok(())
 }
 
@@ -272,6 +299,15 @@ fn open_with(app: AppHandle, path: String, how: String) -> Result<(), String> {
     std::process::Command::new(exe).arg(arg).spawn().map(drop).map_err(err)
 }
 
+/// Recently run shell commands (PSReadLine history), newest first.
+#[tauri::command]
+fn shell_history() -> Vec<String> {
+    let Some(appdata) = std::env::var_os("APPDATA") else { return Vec::new() };
+    let file = PathBuf::from(appdata).join(r"Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt");
+    // ponytail: reads the whole file; PSReadLine caps it at 4096 entries by default.
+    std::fs::read(file).map(|b| util::recent_commands(&String::from_utf8_lossy(&b), 200)).unwrap_or_default()
+}
+
 /// Folder passed on the command line (`mabo --cwd <dir>`, used by the Explorer menu).
 #[tauri::command]
 fn initial_cwd() -> Option<String> {
@@ -284,7 +320,8 @@ fn main() {
     // Dev builds skip it so they can run next to an installed MABO.
     #[cfg(not(debug_assertions))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        let _ = app.emit("open-tab", util::cwd_from_args(argv.into_iter()));
+        // ponytail: always the first window; if it was closed, other windows ignore the launch.
+        let _ = app.emit_to("main", "open-tab", util::cwd_from_args(argv.into_iter()));
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.unminimize();
             let _ = win.set_focus();
@@ -298,6 +335,7 @@ fn main() {
         .manage(Ptys::default())
         .invoke_handler(tauri::generate_handler![
             pty_spawn,
+            pty_attach,
             pty_write,
             pty_resize,
             pty_kill,
@@ -306,6 +344,7 @@ fn main() {
             read_text,
             initial_cwd,
             is_dir,
+            shell_history,
             list_dirs,
             open_with,
             resolve_paths

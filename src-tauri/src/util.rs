@@ -14,6 +14,32 @@ pub fn decode_utf8(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
     text
 }
 
+/// Appends `text`, dropping the oldest output beyond `cap` bytes (on a char boundary).
+pub fn push_capped(history: &mut String, text: &str, cap: usize) {
+    history.push_str(text);
+    if history.len() > cap {
+        let mut cut = history.len() - cap;
+        while !history.is_char_boundary(cut) {
+            cut += 1;
+        }
+        history.drain(..cut);
+    }
+}
+
+/// Newest-first distinct commands from a PSReadLine history file's lines, skipping
+/// multi-line entries (backtick continuations) and the `cd -LiteralPath` MABO types itself.
+pub fn recent_commands(text: &str, limit: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.ends_with('`') && !l.starts_with("cd -LiteralPath "))
+        .filter(|l| seen.insert(l.to_string()))
+        .take(limit)
+        .map(String::from)
+        .collect()
+}
+
 /// Strips up to two trailing `:N` suffixes (`file.rs:12:5`) without touching a drive colon.
 fn strip_line_col(s: &str) -> &str {
     let mut s = s;
@@ -106,6 +132,23 @@ mod tests {
         let mut carry = Vec::new();
         assert_eq!(decode_utf8(&mut carry, &[b'x', 0xff, b'y']), "x\u{fffd}y");
         assert!(carry.is_empty());
+    }
+
+    #[test]
+    fn history_is_capped_on_char_boundary() {
+        let mut h = String::from("a");
+        push_capped(&mut h, "ñb", 2); // 4 bytes; cutting 2 would split the ñ
+        assert_eq!(h, "b");
+        let mut h = String::new();
+        push_capped(&mut h, "xy", 4);
+        assert_eq!(h, "xy");
+    }
+
+    #[test]
+    fn recent_commands_newest_first_distinct() {
+        let text = "git status\nls\ncd -LiteralPath 'C:\\x'\nfoo `\ngit status\n\nclaude\n";
+        assert_eq!(recent_commands(text, 10), ["claude", "git status", "ls"]);
+        assert_eq!(recent_commands(text, 1), ["claude"]);
     }
 
     #[test]

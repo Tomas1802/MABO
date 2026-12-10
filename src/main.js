@@ -14,16 +14,17 @@ import { THEMES, loadThemeName, saveThemeName, applyChrome } from './themes.js';
 import { attachIntegration, jumpToPrompt, lastOutput } from './integration.js';
 import { fileLinkProvider } from './links.js';
 import { attachCdComplete } from './cdcomplete.js';
+import { attachLauncher } from './launcher.js';
 import { createDocTab, isMarkdown } from './docview.js';
 import { FONTS, DEFAULT_FONT, fontStack, loadFont } from './fonts.js';
 import { loadPref, savePref } from './prefs.js';
 import { startUpdater } from './updater.js';
+import { openSettings } from './settings.js';
+import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 
 const win = getCurrentWindow();
 const tabsEl = document.getElementById('tabs');
 const termsEl = document.getElementById('terms');
-const themeEl = document.getElementById('theme');
-const fontEl = document.getElementById('font');
 
 const tabs = [];
 let active = null;
@@ -41,6 +42,7 @@ const report = (what) => (e) => console.error(`${what} failed`, e);
 function renderTab(tab) {
   tab.tabEl.classList.toggle('active', tab === active);
   tab.tabEl.classList.toggle('attention', tab.attention);
+  tab.tabEl.classList.toggle('approvable', tab.attention && tab.approvable);
   tab.tabEl.querySelector('.title').textContent = tab.title;
   tab.tabEl.title = tab.cwd ?? tab.path ?? tab.title;
   const bar = tab.tabEl.querySelector('.progress');
@@ -65,19 +67,54 @@ function activate(tab) {
 function makeTabEl(tab) {
   const el = document.createElement('div');
   el.className = 'tab';
-  el.innerHTML = '<span class="glyph"></span><span class="dot"></span><span class="title"></span><button class="close" title="Close (Ctrl+Shift+W)">×</button><span class="progress"></span>';
+  el.innerHTML = '<span class="glyph"></span><span class="dot"></span><span class="title"></span><button class="approve" title="Approve: sends Enter to the agent">✓ Approve</button><button class="close" title="Close (Ctrl+Shift+W)">×</button><span class="progress"></span>';
   el.querySelector('.glyph').textContent = tab.glyph;
-  el.addEventListener('mousedown', (e) => {
-    if (e.button === 1) closeTab(tab);
-    else if (e.button === 0 && !e.target.classList.contains('close')) activate(tab);
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button === 1) return closeTab(tab);
+    if (e.button !== 0 || e.target.closest('button')) return;
+    activate(tab);
+    // Capture so a drop outside the window still reaches us (tab tear-off).
+    el.setPointerCapture(e.pointerId);
+    el.onpointerup = (up) => {
+      el.onpointerup = null;
+      const far = Math.abs(up.clientY - e.clientY) > 60 || up.clientX < 0 || up.clientX > innerWidth;
+      if (far && tabs.length > 1) tearOff(tab, up.screenX, up.screenY);
+    };
   });
   el.querySelector('.close').addEventListener('click', () => closeTab(tab));
+  el.querySelector('.approve').addEventListener('click', () => approve(tab));
   return el;
 }
 
+/** One-click yes to an agent's permission prompt: Enter picks its highlighted (first) option. */
+function approve(tab) {
+  invoke('pty_write', { id: tab.id, data: '\r' }).catch(report('approve'));
+  tab.attention = false;
+  tab.approvable = false;
+  renderTab(tab);
+}
+
+/** Moves a tab into a new MABO window; a running shell keeps running there. */
+function tearOff(tab, x, y) {
+  const params = tab.kind === 'doc' ? { doc: tab.path } : { attach: tab.id, cwd: tab.cwd ?? '', title: tab.title };
+  const w = new WebviewWindow(`mabo-${Date.now()}`, {
+    url: `index.html?${new URLSearchParams(params)}`,
+    title: 'MABO',
+    x: Math.max(0, x - 160),
+    y: Math.max(0, y - 20),
+    width: innerWidth,
+    height: innerHeight,
+    decorations: false,
+  });
+  w.once('tauri://error', (e) => report('new window')(e.payload));
+  tab.moved = true; // keep its shell alive for the new window
+  closeTab(tab);
+}
+
 /** @param {string | null} [cwd] folder to start in; defaults to the user's home */
-async function newTab(cwd = null) {
-  const id = nextId++;
+/** @param {string | null} [cwd] @param {number | null} [attach] id of a running terminal to take over (tab moved from another window) */
+async function newTab(cwd = null, attach = null, title = null) {
+  const id = attach ?? nextId++;
   const el = document.createElement('div');
   el.className = 'term-host';
   termsEl.append(el);
@@ -114,21 +151,27 @@ async function newTab(cwd = null) {
   }
 
   const tab = {
-    kind: 'term', id, term, fit, el, glyph: '❯', title: 'New Terminal', cwd: null,
+    kind: 'term', id, term, fit, el, glyph: '❯', title: title || 'New Terminal', cwd: cwd || null,
     show() {
       fit.fit();
-      term.focus();
+      if (tab.launcher?.isConnected) tab.launcher.focus();
+      else term.focus();
     },
     dispose() {
-      invoke('pty_kill', { id }).catch(() => {});
+      if (!this.moved) invoke('pty_kill', { id }).catch(() => {});
       term.dispose();
     },
   };
   addTab(tab, false);
 
   term.registerLinkProvider(fileLinkProvider(term, () => tab.cwd, (path, e) => pathMenu(e, path)));
-  attachIntegration(tab, { onNotify, onProgress, onCwd: renderTab });
+  attachIntegration(tab, {
+    onNotify,
+    onProgress,
+    onCwd: renderTab,
+  });
   attachCdComplete(tab, showMenu);
+  if (attach == null) tab.launcher = attachLauncher(tab, (data) => invoke('pty_write', { id, data }).catch(report('launcher')));
   term.attachCustomKeyEventHandler((e) => handleKey(e, tab));
   term.onData((data) => invoke('pty_write', { id, data }).catch(() => {}));
   term.onResize(({ cols, rows }) => invoke('pty_resize', { id, cols, rows }).catch(() => {}));
@@ -139,9 +182,14 @@ async function newTab(cwd = null) {
 
   activate(tab);
   const onData = new Channel();
-  onData.onmessage = (data) => term.write(data);
+  onData.onmessage = (data) => tab.moved || term.write(data);
   try {
-    await invoke('pty_spawn', { id, cols: term.cols, rows: term.rows, cwd, onData });
+    if (attach != null) {
+      await invoke('pty_attach', { id, onData });
+      await invoke('pty_resize', { id, cols: term.cols, rows: term.rows });
+    } else {
+      await invoke('pty_spawn', { id, cols: term.cols, rows: term.rows, cwd, onData });
+    }
   } catch (e) {
     term.write(`\x1b[31mFailed to start shell: ${e}\x1b[0m\r\n`);
   }
@@ -269,6 +317,7 @@ function onNotify(tab, title, body) {
   const focused = document.hasFocus();
   if (tab === active && focused) return;
   tab.attention = true;
+  tab.approvable = /permission|approv|allow/i.test(`${title ?? ''} ${body ?? ''}`);
   renderTab(tab);
   if (focused) return;
   win.requestUserAttention(UserAttentionType.Informational).catch(() => {});
@@ -393,12 +442,6 @@ function setTheme(name) {
   for (const t of tabs.filter((t) => t.term)) t.term.options.theme = THEMES[name];
 }
 
-for (const name of Object.keys(THEMES)) themeEl.add(new Option(name, name));
-themeEl.value = themeName;
-themeEl.addEventListener('change', () => {
-  setTheme(themeEl.value);
-  active?.show();
-});
 applyChrome(THEMES[themeName]);
 
 // ---------- fonts ----------
@@ -414,11 +457,19 @@ async function setFont(name) {
   }
 }
 
-for (const name of FONTS) fontEl.add(new Option(name, name));
-fontEl.value = fontName;
-fontEl.addEventListener('change', () => {
-  setFont(fontEl.value).then(() => active?.show());
-});
+document.getElementById('settings-btn').addEventListener('click', () =>
+  openSettings({
+    themes: THEMES,
+    fonts: FONTS,
+    theme: themeName,
+    font: fontName,
+    size: fontSize,
+    onTheme: setTheme,
+    onFont: (name) => setFont(name),
+    onSize: setFontSize,
+    onClose: () => active?.show(),
+  }),
+);
 
 // ---------- window ----------
 
@@ -454,7 +505,13 @@ getCurrentWebview().onDragDropEvent(({ payload }) => {
   canNotify = (await isPermissionGranted()) || (await requestPermission()) === 'granted';
 })().catch(report('notification permission'));
 
-Promise.all([loadFont(fontName), invoke('initial_cwd')])
-  .then(([, cwd]) => newTab(cwd))
+// Windows made by a tab tear-off say what to show in their URL; the first window uses argv.
+const start = new URLSearchParams(location.search);
+Promise.all([loadFont(fontName), win.label === 'main' ? invoke('initial_cwd') : null])
+  .then(([, cwd]) => {
+    if (start.has('doc')) return openPath(start.get('doc'));
+    if (start.has('attach')) return newTab(start.get('cwd'), Number(start.get('attach')), start.get('title'));
+    return newTab(cwd);
+  })
   .catch(report('first tab'));
-startUpdater(document.getElementById('update'));
+if (win.label === 'main') startUpdater(document.getElementById('update'));
