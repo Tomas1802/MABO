@@ -13,6 +13,7 @@ import './style.css';
 import { THEMES, loadThemeName, saveThemeName, applyChrome } from './themes.js';
 import { attachIntegration, jumpToPrompt, lastOutput } from './integration.js';
 import { fileLinkProvider } from './links.js';
+import { attachCdComplete } from './cdcomplete.js';
 import { createDocTab, isMarkdown } from './docview.js';
 import { FONTS, DEFAULT_FONT, fontStack, loadFont } from './fonts.js';
 import { loadPref, savePref } from './prefs.js';
@@ -127,6 +128,7 @@ async function newTab(cwd = null) {
 
   term.registerLinkProvider(fileLinkProvider(term, () => tab.cwd, (path, e) => pathMenu(e, path)));
   attachIntegration(tab, { onNotify, onProgress, onCwd: renderTab });
+  attachCdComplete(tab, showMenu);
   term.attachCustomKeyEventHandler((e) => handleKey(e, tab));
   term.onData((data) => invoke('pty_write', { id, data }).catch(() => {}));
   term.onResize(({ cols, rows }) => invoke('pty_resize', { id, cols, rows }).catch(() => {}));
@@ -167,36 +169,74 @@ function openPath(path) {
   activate(tab);
 }
 
-/** Click on a file path: small menu to copy it or open it. */
-function pathMenu(e, path) {
-  document.querySelector('.ctx-menu')?.remove();
-  const menu = document.createElement('div');
-  menu.className = 'ctx-menu';
-  const item = (label, run) => {
-    const b = document.createElement('button');
+const CODE_EXT = new Set((
+  "js mjs cjs ts tsx jsx mts cts vue svelte astro py pyi ipynb cs csx fs vb java kt kts scala groovy gradle go rs " +
+  "c h cpp cc cxx hpp hh m mm swift dart rb php pl lua r jl ex exs erl clj hs elm zig nim sql graphql gql proto " +
+  "sh bash zsh fish ps1 psm1 psd1 bat cmd json jsonc json5 yaml yml toml ini cfg conf env properties xml xsd xaml " +
+  "csproj fsproj vbproj sln props targets html htm css scss sass less md mdx rst txt log csv tsv lock " +
+  "dockerfile makefile cmake tf tfvars hcl editorconfig gitignore gitattributes"
+).split(" "));
+const BROWSER_EXT = new Set("pdf html htm svg png jpg jpeg gif webp avif bmp ico mp4 webm mp3 wav ogg json xml txt".split(" "));
+const OFFICE_EXT = new Set("doc docx docm dot dotx rtf odt xls xlsx xlsm xlsb csv ods ppt pptx pptm pps ppsx odp vsd vsdx one".split(" "));
+const IN_DRIVE = /[\\/](My Drive|Shared drives|Mi unidad|Unidades compartidas|Google Drive)[\\/]/i;
+
+/** Menu entries for a path, by kind and extension. */
+function pathActions(path, dir) {
+  const name = path.split(/[\\/]/).pop();
+  const ext = (name.includes(".") ? name.split(".").pop() : name).toLowerCase();
+  const open = (how) => () => invoke("open_with", { path, how }).catch(report("open with " + how));
+  const copy = ["Copy path", () => invoke("clipboard_copy", { text: path }).catch(report("copy"))];
+  if (dir) {
+    return [copy, ["Open in new tab", () => newTab(path)], ["Open in VS Code", open("vscode")], ["Open in Explorer", open("default")]];
+  }
+  return [
+    copy,
+    isMarkdown(path) && ["Open in tab", () => openPath(path)],
+    BROWSER_EXT.has(ext) && ["Open in browser", open("browser")],
+    CODE_EXT.has(ext) && ["Open in VS Code", open("vscode")],
+    OFFICE_EXT.has(ext) && IN_DRIVE.test(path) &&
+      ["Open in Drive", () => openUrl("https://drive.google.com/drive/search?q=" + encodeURIComponent(name)).catch(report("drive"))],
+    ["Open with default app", open("default")],
+    ["Show in Explorer", () => revealItemInDir(path).catch(report("reveal"))],
+  ].filter(Boolean);
+}
+
+/** Click on a path: small menu of what to do with it. */
+async function pathMenu(e, path) {
+  const dir = await invoke("is_dir", { path }).catch(() => false);
+  showMenu(e.clientX, e.clientY, pathActions(path, dir));
+}
+
+/** Popup menu at (x, y); items are [label, run]. Replaces any open menu. Dispatch "close" on it to close. */
+function showMenu(x, y, items) {
+  document.querySelector(".ctx-menu")?.dispatchEvent(new Event("close"));
+  const menu = document.createElement("div");
+  menu.className = "ctx-menu";
+  for (const [label, run] of items) {
+    const b = document.createElement("button");
     b.textContent = label;
     b.onclick = () => { close(); active?.term?.focus(); run(); };
     menu.append(b);
-  };
-  item('Copy path', () => invoke('clipboard_copy', { text: path }).catch(report('copy')));
-  item(isMarkdown(path) ? 'Open in tab' : 'Show in Explorer', () => openPath(path));
+  }
   document.body.append(menu);
   const { innerWidth: w, innerHeight: h } = window;
-  menu.style.left = Math.min(e.clientX, w - menu.offsetWidth - 4) + 'px';
-  menu.style.top = Math.min(e.clientY, h - menu.offsetHeight - 4) + 'px';
+  menu.style.left = Math.max(4, Math.min(x, w - menu.offsetWidth - 4)) + "px";
+  menu.style.top = Math.max(4, Math.min(y, h - menu.offsetHeight - 4)) + "px";
   const onDown = (ev) => { if (!menu.contains(ev.target)) close(); };
-  const onKey = (ev) => { if (ev.key === 'Escape') close(); };
+  const onKey = (ev) => { if (ev.key === "Escape") close(); };
   function close() {
     menu.remove();
-    removeEventListener('mousedown', onDown, true);
-    removeEventListener('keydown', onKey, true);
-    removeEventListener('blur', close);
+    removeEventListener("mousedown", onDown, true);
+    removeEventListener("keydown", onKey, true);
+    removeEventListener("blur", close);
   }
+  menu.addEventListener("close", close);
   setTimeout(() => {
-    addEventListener('mousedown', onDown, true);
-    addEventListener('keydown', onKey, true);
-    addEventListener('blur', close);
+    addEventListener("mousedown", onDown, true);
+    addEventListener("keydown", onKey, true);
+    addEventListener("blur", close);
   });
+  return menu;
 }
 
 function closeTab(tab) {

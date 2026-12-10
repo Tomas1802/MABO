@@ -337,6 +337,7 @@ body { display: flex; flex-direction: column; }
   border-radius: 8px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
 }
+.ctx-menu { max-height: 70vh; overflow-y: auto; }
 .ctx-menu button {
   height: 28px;
   padding: 0 10px;

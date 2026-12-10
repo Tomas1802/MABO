@@ -37,9 +37,40 @@ pub fn resolve_path(cwd: Option<&str>, raw: &str) -> Option<PathBuf> {
     if t.is_empty() {
         return None;
     }
+    if let Some(rest) = t.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\'])) {
+        let full = PathBuf::from(std::env::var_os("USERPROFILE")?).join(rest.trim_start_matches(['/', '\\']));
+        return full.exists().then_some(full);
+    }
     let p = Path::new(t);
-    let full = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd?).join(p) };
-    full.exists().then_some(full)
+    if p.is_absolute() {
+        return p.exists().then(|| p.to_path_buf());
+    }
+    // Agents print paths relative to the project root, which may be above the shell's folder.
+    // ponytail: nearest ancestor wins; may hit an unrelated same-named file higher up.
+    Path::new(cwd?).ancestors().map(|d| d.join(p)).find(|f| f.exists())
+}
+
+/// Turns a local path into a file:// URL a browser accepts.
+pub fn file_url(path: &str) -> String {
+    let mut url = String::from("file:///");
+    for c in path.chars() {
+        match c {
+            '\\' => url.push('/'),
+            '%' | ' ' | '#' | '?' => url.push_str(&format!("%{:02X}", c as u32)),
+            c => url.push(c),
+        }
+    }
+    url
+}
+
+/// Pulls the executable out of a registry open command such as `"C:\b\brave.exe" --x "%1"`.
+pub fn exe_from_command(cmd: &str) -> Option<String> {
+    let cmd = cmd.trim();
+    let exe = match cmd.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => cmd.split(' ').next()?,
+    };
+    (!exe.is_empty()).then(|| exe.to_string())
 }
 
 /// Extracts the value of `--cwd <dir>` from process arguments.
@@ -88,6 +119,14 @@ mod tests {
     }
 
     #[test]
+    fn urls_and_registry_commands() {
+        assert_eq!(file_url("C:\\a b\\x#1.pdf"), "file:///C:/a%20b/x%231.pdf");
+        assert_eq!(exe_from_command("\"C:\\B\\brave.exe\" --single-argument %1").as_deref(), Some("C:\\B\\brave.exe"));
+        assert_eq!(exe_from_command("C:\\x.exe %1").as_deref(), Some("C:\\x.exe"));
+        assert_eq!(exe_from_command("  "), None);
+    }
+
+    #[test]
     fn line_col_stripping() {
         assert_eq!(strip_line_col("src/main.rs:12:5"), "src/main.rs");
         assert_eq!(strip_line_col("src/main.rs:12"), "src/main.rs");
@@ -107,5 +146,8 @@ mod tests {
         assert_eq!(resolve_path(None, abs.to_str().unwrap()), Some(abs.clone()));
         assert_eq!(resolve_path(cwd, "nope.txt"), None);
         assert_eq!(resolve_path(None, "sub/f.txt"), None);
+        // Relative to an ancestor of the shell's folder (agent printed a project-root path).
+        assert_eq!(resolve_path(dir.join("sub").to_str(), "sub/f.txt"), Some(dir.join("sub/f.txt")));
+        assert!(resolve_path(None, "~").is_some());
     }
 }

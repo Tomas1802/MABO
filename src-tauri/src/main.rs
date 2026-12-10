@@ -6,11 +6,14 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufWriter, Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 const INTEGRATION_PS1: &str = include_str!("integration.ps1");
 
@@ -194,6 +197,81 @@ fn resolve_paths(cwd: Option<String>, candidates: Vec<String>) -> Vec<Option<Str
         .collect()
 }
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Runs `reg query` and returns the value data of the first REG_SZ line.
+fn reg_value(key: &str, value: Option<&str>) -> Option<String> {
+    let mut cmd = std::process::Command::new("reg");
+    cmd.args(["query", key]).creation_flags(CREATE_NO_WINDOW);
+    match value {
+        Some(v) => cmd.args(["/v", v]),
+        None => cmd.arg("/ve"),
+    };
+    let out = String::from_utf8_lossy(&cmd.output().ok()?.stdout).into_owned();
+    let line = out.lines().find(|l| l.contains("REG_SZ"))?;
+    Some(line.split_once("REG_SZ")?.1.trim().to_string())
+}
+
+fn default_browser() -> Option<String> {
+    let prog = reg_value(
+        r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        Some("ProgId"),
+    )?;
+    util::exe_from_command(&reg_value(&format!(r"HKCR\{prog}\shell\open\command"), None)?)
+}
+
+fn vscode() -> Option<PathBuf> {
+    let env_dir = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    [
+        env_dir("LOCALAPPDATA").map(|d| d.join(r"Programs\Microsoft VS Code\Code.exe")),
+        env_dir("ProgramFiles").map(|d| d.join(r"Microsoft VS Code\Code.exe")),
+        // code.cmd lives in <install>\bin
+        find_in_path("code.cmd").and_then(|c| Some(c.parent()?.parent()?.join("Code.exe"))),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file())
+}
+
+/// Visible subfolders of `path`, sorted case-insensitively.
+#[tauri::command]
+fn list_dirs(path: String) -> Result<Vec<String>, String> {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+    let mut names: Vec<String> = std::fs::read_dir(&path)
+        .map_err(err)?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter(|e| e.metadata().is_ok_and(|m| m.file_attributes() & HIDDEN_OR_SYSTEM == 0))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    Ok(names)
+}
+
+#[tauri::command]
+fn is_dir(path: String) -> bool {
+    Path::new(&path).is_dir()
+}
+
+/// Opens a path with the default app, the default browser, or VS Code.
+#[tauri::command]
+fn open_with(app: AppHandle, path: String, how: String) -> Result<(), String> {
+    if !Path::new(&path).exists() {
+        return Err(format!("{path} no longer exists"));
+    }
+    let (exe, arg) = match how.as_str() {
+        "default" => return app.opener().open_path(path, None::<&str>).map_err(err),
+        "browser" => match default_browser() {
+            Some(exe) => (exe, util::file_url(&path)),
+            None => return app.opener().open_url(util::file_url(&path), None::<&str>).map_err(err),
+        },
+        "vscode" => (vscode().ok_or("VS Code not found")?.to_string_lossy().into_owned(), path),
+        _ => return Err(format!("unknown target {how}")),
+    };
+    std::process::Command::new(exe).arg(arg).spawn().map(drop).map_err(err)
+}
+
 /// Folder passed on the command line (`mabo --cwd <dir>`, used by the Explorer menu).
 #[tauri::command]
 fn initial_cwd() -> Option<String> {
@@ -201,15 +279,18 @@ fn initial_cwd() -> Option<String> {
 }
 
 fn main() {
-    tauri::Builder::default()
-        // Must be first: a second launch (e.g. "Open MABO here") opens a tab in the running window.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            let _ = app.emit("open-tab", util::cwd_from_args(argv.into_iter()));
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.unminimize();
-                let _ = win.set_focus();
-            }
-        }))
+    let builder = tauri::Builder::default();
+    // Must be first: a second launch (e.g. "Open MABO here") opens a tab in the running window.
+    // Dev builds skip it so they can run next to an installed MABO.
+    #[cfg(not(debug_assertions))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        let _ = app.emit("open-tab", util::cwd_from_args(argv.into_iter()));
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+    }));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -224,6 +305,9 @@ fn main() {
             clipboard_copy,
             read_text,
             initial_cwd,
+            is_dir,
+            list_dirs,
+            open_with,
             resolve_paths
         ])
         .run(tauri::generate_context!())
