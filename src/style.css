@@ -511,9 +511,14 @@ body { display: flex; flex-direction: column; }
   flex: none;
 }
 .launcher .suggest button::before { width: 16px; flex: none; color: var(--muted); text-align: center; }
-.launcher .suggest button.cmd::before { content: "↺"; }
-.launcher .suggest button.dir::before { content: "📁"; font-size: 12px; }
-.launcher .suggest button:hover, .launcher .suggest button.sel {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
+.launcher .suggest button.k-cmd::before { content: "↺"; }
+.launcher .suggest button.k-dir::before { content: "📁"; font-size: 12px; }
+.launcher .suggest button:hover { background: var(--hover); }
+.launcher .suggest button.sel { background: var(--accent); color: var(--bg); }
+.launcher .suggest button.sel::before { color: var(--bg); }
+.launcher .suggest::-webkit-scrollbar { width: 8px; }
+.launcher .suggest::-webkit-scrollbar-thumb { background: var(--hover); border-radius: 4px; }
+.launcher .suggest::-webkit-scrollbar-track { background: transparent; }
+.ctx-menu::-webkit-scrollbar { width: 8px; }
+.ctx-menu::-webkit-scrollbar-thumb { background: var(--hover); border-radius: 4px; }
+.ctx-menu::-webkit-scrollbar-track { background: transparent; }

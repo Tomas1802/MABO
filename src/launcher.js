@@ -55,7 +55,7 @@ export function attachLauncher(tab, write) {
     list.replaceChildren(
       ...items.map(([label, kind], i) => {
         const b = document.createElement('button');
-        b.className = `${kind}${i === sel ? ' sel' : ''}`;
+        b.className = `k-${kind}${i === sel ? ' sel' : ''}`; // k- prefix: .cmd is the input box
         b.textContent = label;
         b.onmousedown = (e) => e.preventDefault(); // keep focus in the input
         b.onclick = () => accept(i, true);
