@@ -30,6 +30,7 @@ export function attachCdComplete(tab, showMenu) {
   };
 
   const write = (data) => invoke('pty_write', { id: tab.id, data }).catch(() => {});
+  tab.cdKey = (e) => !!menu?.isConnected && menu.nav(e);
 
   async function update() {
     const buf = term.buffer.active;

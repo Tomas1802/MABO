@@ -1,11 +1,25 @@
-// Start screen on a fresh terminal: a centered input for the first command (Up/Down walk the
-// shell's command history). It goes away once a command runs or on Esc.
+// Start screen on a fresh terminal: shows where you are and a centered input for the first
+// command. Below it, suggestions you can walk with Up/Down and take with Enter (Tab fills in):
+// recent commands, or folders while typing `cd …`. `cd` runs here and keeps the screen open;
+// any other command runs in the terminal and the screen goes away. Esc dismisses it.
 import { invoke } from '@tauri-apps/api/core';
+import { parseArg } from './cdcomplete.js';
+
+const MAX_ITEMS = 8;
+const CD = /^cd\s+(.*)$/i;
+
+/** Home-relative display of a folder, matching the prompt. */
+function where(cwd, home) {
+  if (!cwd) return '…';
+  if (home && cwd.toLowerCase() === home.toLowerCase()) return 'home';
+  if (home && cwd.toLowerCase().startsWith(`${home.toLowerCase()}\\`)) return cwd.slice(home.length + 1).replace(/\\/g, '/');
+  return cwd;
+}
 
 /**
  * @param {{ el: HTMLElement, term: import('@xterm/xterm').Terminal, cwd: string | null }} tab
  * @param {(data: string) => void} write sends input to the tab's shell
- * @returns {HTMLInputElement} the input, for focusing when the tab is shown
+ * @returns {{ input: HTMLInputElement, update: () => void }} update re-reads tab.cwd
  */
 export function attachLauncher(tab, write) {
   const wrap = document.createElement('div');
@@ -23,37 +37,109 @@ export function attachLauncher(tab, write) {
         </svg>
         <span>MABO</span>
       </div>
-      <label class="cmd"><span>❯</span><input spellcheck="false" placeholder="Type your first command…   ↑ history" /></label>
+      <div class="where" title="Current folder"></div>
+      <label class="cmd"><span>❯</span><input spellcheck="false" placeholder="Type a command · cd to move · ↑↓ suggestions" /></label>
+      <div class="suggest"></div>
     </div>`;
   const input = wrap.querySelector('input');
+  const whereEl = wrap.querySelector('.where');
+  const list = wrap.querySelector('.suggest');
 
-  const run = (cmd) => {
-    close();
-    write(`${cmd}\r`);
-    tab.term.focus();
-  };
-
-  // Up/Down walk recent commands, newest first; -1 is the user's own draft.
   let history = [];
-  let pos = -1;
-  let draft = '';
-  invoke('shell_history').then((h) => (history = h)).catch(() => {});
-  const recall = (next) => {
-    if (next < -1 || next >= history.length) return;
-    if (pos === -1) draft = input.value;
-    pos = next;
-    input.value = pos === -1 ? draft : history[pos];
-    input.setSelectionRange(input.value.length, input.value.length);
+  let home = null;
+  let items = []; // [label, kind, value]
+  let sel = -1;
+  let seq = 0; // drops stale async folder listings
+
+  const render = () => {
+    list.replaceChildren(
+      ...items.map(([label, kind], i) => {
+        const b = document.createElement('button');
+        b.className = `${kind}${i === sel ? ' sel' : ''}`;
+        b.textContent = label;
+        b.onmousedown = (e) => e.preventDefault(); // keep focus in the input
+        b.onclick = () => accept(i, true);
+        return b;
+      }),
+    );
+    list.children[sel]?.scrollIntoView({ block: 'nearest' });
   };
 
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      recall(pos + (e.key === 'ArrowUp' ? 1 : -1));
-    } else if (e.key === 'Enter' && input.value.trim()) run(input.value);
-    else if (e.key === 'Escape') {
+  async function suggest() {
+    const value = input.value;
+    const my = ++seq;
+    const cd = value.match(CD);
+    if (cd && tab.cwd) {
+      const { dirPart, base, prefix } = parseArg(cd[1], tab.cwd);
+      const names = await invoke('list_dirs', { path: base }).catch(() => []);
+      if (my !== seq) return;
+      items = [
+        ...('..'.startsWith(prefix) ? [['..', 'dir', `${dirPart}..`]] : []),
+        ...names.filter((n) => n.toLowerCase().startsWith(prefix)).map((n) => [n, 'dir', `${dirPart}${n}`]),
+      ].slice(0, 50);
+    } else {
+      const q = value.trim().toLowerCase();
+      items = history
+        .filter((h) => !q || (h.toLowerCase().includes(q) && h.toLowerCase() !== q))
+        .slice(0, MAX_ITEMS)
+        .map((h) => [h, 'cmd', h]);
+    }
+    sel = -1;
+    render();
+  }
+
+  /** Takes suggestion i: a folder fills `cd <path>\`; a command fills in (and runs if `run`). */
+  function accept(i, run) {
+    const [, kind, value] = items[i];
+    if (kind === 'dir') {
+      const path = `${value}\\`;
+      input.value = `cd ${/\s/.test(path) ? `'${path}'` : path}`;
+      suggest();
+    } else if (run) submit(value);
+    else {
+      input.value = value;
+      suggest();
+    }
+    input.focus();
+  }
+
+  let pendingCd = null; // { cmd, from } until the next prompt reports the folder
+  function submit(cmd) {
+    write(`${cmd}\r`);
+    if (/^cd(\s|$)/i.test(cmd)) {
+      pendingCd = { cmd, from: tab.cwd };
+      input.value = ''; // stay: the location line updates when the shell reports the new folder
+      suggest();
+    } else {
       close();
       tab.term.focus();
+    }
+  }
+
+  input.addEventListener('input', suggest);
+  input.addEventListener('keydown', (e) => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) {
+      e.preventDefault();
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      sel = sel < 0 ? (d > 0 ? 0 : items.length - 1) : sel + d;
+      if (sel >= items.length) sel = 0;
+      if (sel < -1) sel = items.length - 1;
+      render();
+    } else if (e.key === 'Tab' && items.length) {
+      e.preventDefault();
+      accept(Math.max(sel, 0), false);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (sel >= 0) accept(sel, items[sel][1] === 'cmd');
+      else if (input.value.trim()) submit(input.value.trim());
+    } else if (e.key === 'Escape') {
+      if (sel >= 0) {
+        sel = -1;
+        render();
+      } else {
+        close();
+        tab.term.focus();
+      }
     }
   });
   // The terminal stays hidden behind it, so there is one place to type; a click anywhere
@@ -64,11 +150,30 @@ export function attachLauncher(tab, write) {
       input.focus();
     }
   });
+
+  function update() {
+    // Same folder after a cd that should have moved it: the target wasn't found.
+    const failed = pendingCd && pendingCd.from === tab.cwd && !/^cd\s*(\.)?$/i.test(pendingCd.cmd);
+    whereEl.classList.toggle('error', !!failed);
+    whereEl.textContent = `📁 ${where(tab.cwd, home)}${failed ? `  ·  not found: ${pendingCd.cmd.slice(3).trim()}` : ''}`;
+    pendingCd = null;
+    whereEl.title = tab.cwd ?? '';
+    if (CD.test(input.value)) suggest();
+  }
   function close() {
     tab.el.classList.remove('launching');
     wrap.remove();
+    tab.launcher = null;
   }
+
+  Promise.all([invoke('shell_history').catch(() => []), invoke('home_dir').catch(() => null)]).then(([h, dir]) => {
+    history = h;
+    home = dir;
+    update();
+    suggest();
+  });
   tab.el.classList.add('launching');
   tab.el.append(wrap);
-  return input;
+  update();
+  return { input, update };
 }

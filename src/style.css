@@ -350,7 +350,7 @@ body { display: flex; flex-direction: column; }
   border-radius: 5px;
   cursor: pointer;
 }
-.ctx-menu button:hover { background: var(--hover); color: var(--accent); }
+.ctx-menu button.sel, .ctx-menu button:hover { background: var(--hover); color: var(--accent); }
 
 /* ---------- settings ---------- */
 
@@ -473,3 +473,47 @@ body { display: flex; flex-direction: column; }
 }
 .launcher input::placeholder { color: var(--muted); }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+.launcher .where {
+  max-width: 100%;
+  margin-top: -2px;
+  color: var(--muted);
+  font: 12.5px "Cascadia Mono", Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.launcher .where.error { color: var(--error); }
+.launcher .suggest {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.launcher .suggest:empty { display: none; }
+.launcher .suggest button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font: 13px "Cascadia Mono", Consolas, monospace;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  flex: none;
+}
+.launcher .suggest button::before { width: 16px; flex: none; color: var(--muted); text-align: center; }
+.launcher .suggest button.cmd::before { content: "↺"; }
+.launcher .suggest button.dir::before { content: "📁"; font-size: 12px; }
+.launcher .suggest button:hover, .launcher .suggest button.sel {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}

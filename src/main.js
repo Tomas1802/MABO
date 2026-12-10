@@ -154,7 +154,7 @@ async function newTab(cwd = null, attach = null, title = null) {
     kind: 'term', id, term, fit, el, glyph: '❯', title: title || 'New Terminal', cwd: cwd || null,
     show() {
       fit.fit();
-      if (tab.launcher?.isConnected) tab.launcher.focus();
+      if (tab.launcher?.input.isConnected) tab.launcher.input.focus();
       else term.focus();
     },
     dispose() {
@@ -168,7 +168,10 @@ async function newTab(cwd = null, attach = null, title = null) {
   attachIntegration(tab, {
     onNotify,
     onProgress,
-    onCwd: renderTab,
+    onCwd: (t) => {
+      renderTab(t);
+      t.launcher?.update();
+    },
   });
   attachCdComplete(tab, showMenu);
   if (attach == null) tab.launcher = attachLauncher(tab, (data) => invoke('pty_write', { id, data }).catch(report('launcher')));
@@ -266,6 +269,23 @@ function showMenu(x, y, items) {
     b.onclick = () => { close(); active?.term?.focus(); run(); };
     menu.append(b);
   }
+  // Keyboard: Up/Down highlight, Enter/Tab pick the highlighted item. Returns true if handled.
+  const btns = [...menu.children];
+  let sel = -1;
+  menu.nav = (ev) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      const d = ev.key === "ArrowDown" ? 1 : -1;
+      sel = sel < 0 ? (d > 0 ? 0 : btns.length - 1) : (sel + d + btns.length) % btns.length;
+      btns.forEach((b, i) => b.classList.toggle("sel", i === sel));
+      btns[sel].scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    if ((ev.key === "Enter" || ev.key === "Tab") && sel >= 0) {
+      btns[sel].click();
+      return true;
+    }
+    return false;
+  };
   document.body.append(menu);
   const { innerWidth: w, innerHeight: h } = window;
   menu.style.left = Math.max(4, Math.min(x, w - menu.offsetWidth - 4)) + "px";
@@ -419,6 +439,10 @@ function termAction(e, k, ctrl, tab) {
 
 function handleKey(e, tab) {
   if (e.type !== 'keydown') return true;
+  if (tab.cdKey?.(e)) { // folder list open: arrows/Enter drive it
+    e.preventDefault();
+    return false;
+  }
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey && !e.altKey;
   const action = navAction(e, k, ctrl, tab) || (tab.term && termAction(e, k, ctrl, tab));
