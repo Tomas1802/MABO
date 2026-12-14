@@ -1,19 +1,22 @@
 // Start screen on a fresh terminal: shows where you are and a centered input for the first
-// command. Below it, suggestions you can walk with Up/Down and take with Enter (Tab fills in):
-// recent commands, or folders while typing `cd …`. `cd` runs here and keeps the screen open;
-// any other command runs in the terminal and the screen goes away. Esc dismisses it.
+// command, with inline prediction from shell history (→ or Tab accepts, ↑↓ recall). While typing
+// `cd` a folder button opens an optional folder picker. `cd` runs here and keeps the screen
+// open; any other command runs in the terminal and the screen goes away. Esc dismisses it.
 import { invoke } from '@tauri-apps/api/core';
 import { parseArg } from './cdcomplete.js';
 
-const MAX_ITEMS = 8;
-const CD = /^cd\s+(.*)$/i;
 
-/** Home-relative display of a folder, matching the prompt. */
-function where(cwd, home) {
-  if (!cwd) return '…';
-  if (home && cwd.toLowerCase() === home.toLowerCase()) return 'home';
-  if (home && cwd.toLowerCase().startsWith(`${home.toLowerCase()}\\`)) return cwd.slice(home.length + 1).replace(/\\/g, '/');
-  return cwd;
+/** Breadcrumb segments [label, path] for the full path: C: › Users › tparr › … */
+export function crumbs(cwd) {
+  if (!cwd) return [];
+  const [drive, ...parts] = cwd.split('\\').filter(Boolean);
+  let path = `${drive}\\`;
+  const out = [[drive, path]];
+  for (const part of parts) {
+    path = path.endsWith('\\') ? path + part : `${path}\\${part}`;
+    out.push([part, path]);
+  }
+  return out;
 }
 
 /**
@@ -38,105 +41,145 @@ export function attachLauncher(tab, write) {
         <span>MABO</span>
       </div>
       <div class="where" title="Current folder"></div>
-      <label class="cmd"><span>❯</span><input spellcheck="false" placeholder="Type a command · cd to move · ↑↓ suggestions" /></label>
-      <div class="suggest"></div>
+      <label class="cmd">
+        <span>❯</span>
+        <span class="field"><span class="ghost"><span class="typed"></span><span class="rest"></span></span><input spellcheck="false" placeholder="Type a command · ↑ history" /></span>
+        <button class="folders" title="Browse folders" hidden>📁</button>
+      </label>
+      <div class="suggest" hidden></div>
     </div>`;
   const input = wrap.querySelector('input');
   const whereEl = wrap.querySelector('.where');
   const list = wrap.querySelector('.suggest');
+  const folderBtn = wrap.querySelector('.folders');
+  const typedEl = wrap.querySelector('.typed');
+  const restEl = wrap.querySelector('.rest');
 
   let history = [];
-  let home = null;
-  let items = []; // [label, kind, value]
-  let sel = -1;
-  let seq = 0; // drops stale async folder listings
+  let prediction = ''; // rest of the newest history entry starting with the input
 
-  const render = () => {
+  // ---- inline prediction + history recall ----
+  const predict = () => {
+    const v = input.value;
+    const hit = v && history.find((h) => h.length > v.length && h.toLowerCase().startsWith(v.toLowerCase()));
+    prediction = hit ? hit.slice(v.length) : '';
+    typedEl.textContent = v;
+    restEl.textContent = input.selectionStart === v.length ? prediction : '';
+  };
+  const acceptPrediction = () => {
+    if (!prediction) return false;
+    input.value += prediction;
+    changed();
+    return true;
+  };
+  let pos = -1; // history recall position; -1 is the user's draft
+  let draft = '';
+  const recall = (next) => {
+    if (next < -1 || next >= history.length) return;
+    if (pos === -1) draft = input.value;
+    pos = next;
+    input.value = pos === -1 ? draft : history[pos];
+    changed(false);
+  };
+
+  // ---- optional folder picker (cd) ----
+  let dirs = []; // [label, path]
+  let sel = -1;
+  let seq = 0;
+  const pickerOpen = () => !list.hidden;
+  const renderDirs = () => {
     list.replaceChildren(
-      ...items.map(([label, kind], i) => {
+      ...dirs.map(([label], i) => {
         const b = document.createElement('button');
-        b.className = `k-${kind}${i === sel ? ' sel' : ''}`; // k- prefix: .cmd is the input box
+        b.className = `k-dir${i === sel ? ' sel' : ''}`; // k- prefix: .cmd is the input box
         b.textContent = label;
         b.onmousedown = (e) => e.preventDefault(); // keep focus in the input
-        b.onclick = () => accept(i, true);
+        b.onclick = () => pickDir(i);
         return b;
       }),
     );
     list.children[sel]?.scrollIntoView({ block: 'nearest' });
   };
-
-  async function suggest() {
-    const value = input.value;
+  async function listDirs() {
     const my = ++seq;
-    const cd = value.match(CD);
-    if (cd && tab.cwd) {
-      const { dirPart, base, prefix } = parseArg(cd[1], tab.cwd);
-      const names = await invoke('list_dirs', { path: base }).catch(() => []);
-      if (my !== seq) return;
-      items = [
-        ...('..'.startsWith(prefix) ? [['..', 'dir', `${dirPart}..`]] : []),
-        ...names.filter((n) => n.toLowerCase().startsWith(prefix)).map((n) => [n, 'dir', `${dirPart}${n}`]),
-      ].slice(0, 50);
-    } else {
-      const q = value.trim().toLowerCase();
-      items = history
-        .filter((h) => !q || (h.toLowerCase().includes(q) && h.toLowerCase() !== q))
-        .slice(0, MAX_ITEMS)
-        .map((h) => [h, 'cmd', h]);
-    }
+    const { dirPart, base, prefix } = parseArg(input.value.replace(/^cd\s*/i, ''), tab.cwd ?? '');
+    const names = await invoke('list_dirs', { path: base }).catch(() => []);
+    if (my !== seq) return;
+    dirs = [
+      ...('..'.startsWith(prefix) ? [['..', `${dirPart}..`]] : []),
+      ...names.filter((n) => n.toLowerCase().startsWith(prefix)).map((n) => [n, `${dirPart}${n}`]),
+    ];
     sel = -1;
-    render();
+    renderDirs();
+  }
+  const setPicker = (open) => {
+    list.hidden = !open;
+    folderBtn.classList.toggle('on', open);
+    if (open) listDirs();
+  };
+  function pickDir(i) {
+    const path = `${dirs[i][1]}\\`;
+    input.value = `cd ${/\s/.test(path) ? `'${path}'` : path}`;
+    changed();
+    input.focus();
   }
 
-  /** Takes suggestion i: a folder fills `cd <path>\`; a command fills in (and runs if `run`). */
-  function accept(i, run) {
-    const [, kind, value] = items[i];
-    if (kind === 'dir') {
-      const path = `${value}\\`;
-      input.value = `cd ${/\s/.test(path) ? `'${path}'` : path}`;
-      suggest();
-    } else if (run) submit(value);
-    else {
-      input.value = value;
-      suggest();
-    }
-    input.focus();
+  /** After any edit: refresh prediction, the folder button, and the open picker. */
+  function changed(resetRecall = true) {
+    if (resetRecall) pos = -1;
+    const isCd = /^cd(\s|$)/i.test(input.value);
+    folderBtn.hidden = !isCd || !tab.cwd;
+    if (!isCd) setPicker(false);
+    else if (pickerOpen()) listDirs();
+    predict();
   }
 
   let pendingCd = null; // { cmd, from } until the next prompt reports the folder
   function submit(cmd) {
     write(`${cmd}\r`);
+    history = [cmd, ...history.filter((h) => h !== cmd)];
     if (/^cd(\s|$)/i.test(cmd)) {
       pendingCd = { cmd, from: tab.cwd };
       input.value = ''; // stay: the location line updates when the shell reports the new folder
-      suggest();
+      setPicker(false);
+      changed();
     } else {
       close();
       tab.term.focus();
     }
   }
 
-  input.addEventListener('input', suggest);
+  folderBtn.onmousedown = (e) => e.preventDefault();
+  folderBtn.onclick = () => {
+    if (!/\s$/.test(input.value) && !/^cd\s+\S/i.test(input.value)) input.value = 'cd ';
+    setPicker(!pickerOpen());
+    predict();
+  };
+  input.addEventListener('input', () => changed());
+  input.addEventListener('keyup', predict); // caret moves hide/show the prediction
   input.addEventListener('keydown', (e) => {
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) {
+    const arrow = e.key === 'ArrowDown' || e.key === 'ArrowUp';
+    if (arrow && pickerOpen() && dirs.length) {
       e.preventDefault();
       const d = e.key === 'ArrowDown' ? 1 : -1;
-      sel = sel < 0 ? (d > 0 ? 0 : items.length - 1) : sel + d;
-      if (sel >= items.length) sel = 0;
-      if (sel < -1) sel = items.length - 1;
-      render();
-    } else if (e.key === 'Tab' && items.length) {
+      sel = sel < 0 ? (d > 0 ? 0 : dirs.length - 1) : (sel + d + dirs.length) % dirs.length;
+      renderDirs();
+    } else if (arrow) {
       e.preventDefault();
-      accept(Math.max(sel, 0), false);
+      recall(pos + (e.key === 'ArrowUp' ? 1 : -1));
+    } else if ((e.key === 'ArrowRight' || e.key === 'End') && input.selectionStart === input.value.length) {
+      if (acceptPrediction()) e.preventDefault();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      if (pickerOpen() && sel >= 0) pickDir(sel);
+      else acceptPrediction();
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (sel >= 0) accept(sel, items[sel][1] === 'cmd');
+      if (pickerOpen() && sel >= 0) pickDir(sel);
       else if (input.value.trim()) submit(input.value.trim());
     } else if (e.key === 'Escape') {
-      if (sel >= 0) {
-        sel = -1;
-        render();
-      } else {
+      if (pickerOpen()) setPicker(false);
+      else {
         close();
         tab.term.focus();
       }
@@ -154,11 +197,25 @@ export function attachLauncher(tab, write) {
   function update() {
     // Same folder after a cd that should have moved it: the target wasn't found.
     const failed = pendingCd && pendingCd.from === tab.cwd && !/^cd\s*(\.)?$/i.test(pendingCd.cmd);
-    whereEl.classList.toggle('error', !!failed);
-    whereEl.textContent = `📁 ${where(tab.cwd, home)}${failed ? `  ·  not found: ${pendingCd.cmd.slice(3).trim()}` : ''}`;
+    const segs = crumbs(tab.cwd);
+    const nodes = segs.flatMap(([label, path], i) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.title = path;
+      if (i === segs.length - 1) b.className = 'here';
+      else {
+        b.onmousedown = (e) => e.preventDefault();
+        b.onclick = () => {
+          write(`cd -LiteralPath '${path.replace(/'/g, "''")}'\r`);
+          input.focus();
+        };
+      }
+      return i ? [Object.assign(document.createElement('i'), { textContent: '›' }), b] : [b];
+    });
+    if (failed) nodes.push(Object.assign(document.createElement('em'), { textContent: `not found: ${pendingCd.cmd.slice(3).trim()}` }));
+    whereEl.replaceChildren(...nodes);
     pendingCd = null;
-    whereEl.title = tab.cwd ?? '';
-    if (CD.test(input.value)) suggest();
+    if (pickerOpen()) listDirs();
   }
   function close() {
     tab.el.classList.remove('launching');
@@ -166,11 +223,10 @@ export function attachLauncher(tab, write) {
     tab.launcher = null;
   }
 
-  Promise.all([invoke('shell_history').catch(() => []), invoke('home_dir').catch(() => null)]).then(([h, dir]) => {
+  invoke('shell_history').catch(() => []).then((h) => {
     history = h;
-    home = dir;
     update();
-    suggest();
+    changed();
   });
   tab.el.classList.add('launching');
   tab.el.append(wrap);

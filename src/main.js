@@ -75,8 +75,12 @@ function makeTabEl(tab) {
     activate(tab);
     // Capture so a drop outside the window still reaches us (tab tear-off).
     el.setPointerCapture(e.pointerId);
+    el.onpointermove = (mv) => {
+      if (Math.abs(mv.clientY - e.clientY) > 60) return; // heading out: tear-off, not reorder
+      reorder(tab, mv.clientX);
+    };
     el.onpointerup = (up) => {
-      el.onpointerup = null;
+      el.onpointerup = el.onpointermove = null;
       const far = Math.abs(up.clientY - e.clientY) > 60 || up.clientX < 0 || up.clientX > innerWidth;
       if (far && tabs.length > 1) tearOff(tab, up.screenX, up.screenY);
     };
@@ -84,6 +88,20 @@ function makeTabEl(tab) {
   el.querySelector('.close').addEventListener('click', () => closeTab(tab));
   el.querySelector('.approve').addEventListener('click', () => approve(tab));
   return el;
+}
+
+/** Drag-to-reorder: moves `tab` to the slot under pointer x (crossing a neighbour's middle). */
+function reorder(tab, x) {
+  const others = tabs.filter((t) => t !== tab);
+  const at = others.findIndex((t) => {
+    const r = t.tabEl.getBoundingClientRect();
+    return x < r.left + r.width / 2;
+  });
+  const to = at < 0 ? others.length : at;
+  if (tabs.indexOf(tab) === to) return;
+  tabs.splice(tabs.indexOf(tab), 1);
+  tabs.splice(to, 0, tab);
+  tabsEl.insertBefore(tab.tabEl, tabs[to + 1]?.tabEl ?? null);
 }
 
 /** One-click yes to an agent's permission prompt: Enter picks its highlighted (first) option. */

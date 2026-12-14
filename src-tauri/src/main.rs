@@ -277,11 +277,6 @@ fn list_dirs(path: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn home_dir() -> Option<String> {
-    std::env::var("USERPROFILE").ok()
-}
-
-#[tauri::command]
 fn is_dir(path: String) -> bool {
     Path::new(&path).is_dir()
 }
@@ -349,7 +344,6 @@ fn main() {
             read_text,
             initial_cwd,
             is_dir,
-            home_dir,
             shell_history,
             list_dirs,
             open_with,

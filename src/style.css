@@ -100,7 +100,6 @@ body { display: flex; flex-direction: column; }
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 45%, transparent);
   animation: blink 1s ease-in-out infinite;
 }
-.tab.attention.active { animation: none; }
 .tab .approve {
   display: none;
   height: 20px;
@@ -121,7 +120,12 @@ body { display: flex; flex-direction: column; }
 .tab.approvable { max-width: 260px; }
 
 @keyframes pulse { 50% { opacity: 0.35; } }
-@keyframes blink { 50% { background: color-mix(in srgb, var(--warn) 30%, transparent); } }
+/* Whole tab flashes solid amber. */
+@keyframes blink {
+  0%, 100% { background: transparent; }
+  50% { background: var(--warn); color: var(--bg); box-shadow: 0 0 16px color-mix(in srgb, var(--warn) 60%, transparent); }
+}
+.tab.attention .dot { animation: none; }
 
 .tab .close {
   width: 18px;
@@ -474,16 +478,37 @@ body { display: flex; flex-direction: column; }
 .launcher input::placeholder { color: var(--muted); }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 
+/* Breadcrumb: where you are, current folder as a solid pill; earlier parts jump back. */
 .launcher .where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   max-width: 100%;
-  margin-top: -2px;
-  color: var(--muted);
   font: 12.5px "Cascadia Mono", Consolas, monospace;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-.launcher .where.error { color: var(--error); }
+.launcher .where button {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.launcher .where button:hover { background: var(--hover); color: var(--fg); }
+.launcher .where button.here {
+  padding: 0 12px;
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 700;
+  cursor: default;
+  box-shadow: 0 4px 16px -4px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.launcher .where i { color: var(--muted); font-style: normal; opacity: 0.6; }
+.launcher .where em { margin-left: 8px; color: var(--error); font-style: normal; }
 .launcher .suggest {
   display: flex;
   flex-direction: column;
@@ -522,3 +547,36 @@ body { display: flex; flex-direction: column; }
 .ctx-menu::-webkit-scrollbar { width: 8px; }
 .ctx-menu::-webkit-scrollbar-thumb { background: var(--hover); border-radius: 4px; }
 .ctx-menu::-webkit-scrollbar-track { background: transparent; }
+/* inline prediction: a ghost copy of the input with the predicted rest in muted color */
+.launcher .field { position: relative; flex: 1; display: flex; align-items: center; min-width: 0; }
+.launcher .field input { position: relative; z-index: 1; width: 100%; padding: 0; }
+.launcher .ghost {
+  position: absolute;
+  left: 0;
+  right: 0;
+  white-space: pre;
+  overflow: hidden;
+  pointer-events: none;
+  font: 14px "Cascadia Mono", Consolas, monospace;
+}
+.launcher .ghost .typed { color: transparent; }
+.launcher .ghost .rest { color: var(--muted); opacity: 0.75; }
+.launcher .folders {
+  flex: none;
+  width: 32px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.launcher .folders:hover, .launcher .folders.on { background: var(--hover); border-color: var(--accent); }
+.launcher .suggest[hidden] { display: none; }
+.launcher .suggest {
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg) 90%, var(--fg));
+}
