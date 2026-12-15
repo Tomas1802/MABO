@@ -433,7 +433,8 @@ function navAction(e, k, ctrl, tab) {
     (ctrl && e.shiftKey && k === 't' && (() => newTab(tab.cwd))) ||
     (ctrl && e.shiftKey && k === 'w' && (() => closeTab(tab))) ||
     (ctrl && k === 'tab' && (() => cycle(e.shiftKey ? -1 : 1))) ||
-    (ctrl && e.shiftKey && k === 'u' && nextAttention)
+    (ctrl && e.shiftKey && k === 'u' && nextAttention) ||
+    (k === 'f11' && toggleFullscreen)
   );
 }
 
@@ -517,6 +518,14 @@ document.getElementById('settings-btn').addEventListener('click', () =>
 
 document.getElementById('new-tab').addEventListener('click', () => newTab(active?.cwd));
 document.getElementById('win-min').addEventListener('click', () => win.minimize());
+const fullscreenBtn = document.getElementById('fullscreen-btn');
+async function toggleFullscreen() {
+  const on = !(await win.isFullscreen());
+  await win.setFullscreen(on);
+  fullscreenBtn.innerHTML = on ? '&#xE73F;' : '&#xE740;'; // BackToWindow : FullScreen
+  fullscreenBtn.title = on ? 'Exit full screen (F11)' : 'Full screen (F11)';
+}
+fullscreenBtn.addEventListener('click', () => toggleFullscreen().catch(report('full screen')));
 document.getElementById('win-max').addEventListener('click', () => win.toggleMaximize());
 document.getElementById('win-close').addEventListener('click', () => win.close());
 document.getElementById('titlebar').addEventListener('dblclick', (e) => {

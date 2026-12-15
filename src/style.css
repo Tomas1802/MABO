@@ -183,6 +183,7 @@ body { display: flex; flex-direction: column; }
 
 .spacer { flex: 1; align-self: stretch; }
 
+#fullscreen-btn { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 13px; }
 #settings-btn { font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 14px; margin-right: 6px; }
 
 .win-btns { display: flex; align-self: stretch; }
