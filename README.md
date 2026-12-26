@@ -10,7 +10,9 @@
   <a href="https://github.com/Tomas1802/MABO/releases/latest"><b>Download for Windows</b></a>
 </p>
 
----
+<p align="center">
+  <img src="docs/screenshots/terminal.png" width="900" alt="MABO with three tabs: a shell, a build showing its progress, and an agent waiting for approval" />
+</p>
 
 ## Why MABO
 
@@ -28,9 +30,13 @@ terminal that makes that workflow pleasant without locking you into any one tool
 - **Images in, the easy way.** Paste a screenshot or drag files in — they arrive as file paths agents can read.
 - **Full paste.** `Ctrl+Shift+V` types the clipboard in instead of pasting, so agents show the whole text
   instead of collapsing it.
-- **Looks good.** 9 themes, 10 fonts (7 bundled), a clean prompt with git branch, frameless window.
+- **Looks good.** 20 themes, 20 fonts (17 bundled), a clean prompt with git branch, frameless window.
 - **Small and fast.** ~3 MB installer. Rust + system WebView2; no Electron.
 - **Updates itself.** New releases download in the background; one click restarts into the new version.
+
+<p align="center">
+  <img src="docs/screenshots/themes.png" width="900" alt="MABO settings with its 20 themes" />
+</p>
 
 ## Install
 
