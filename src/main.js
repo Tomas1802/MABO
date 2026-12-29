@@ -3,7 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { invoke, Channel } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { listen, emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
@@ -20,7 +20,8 @@ import { FONTS, DEFAULT_FONT, fontStack, loadFont } from './fonts.js';
 import { loadPref, savePref } from './prefs.js';
 import { startUpdater } from './updater.js';
 import { openSettings } from './settings.js';
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { WebviewWindow, getAllWebviewWindows } from '@tauri-apps/api/webviewWindow';
+import { watchAgent } from './agentstate.js';
 
 const win = getCurrentWindow();
 const tabsEl = document.getElementById('tabs');
@@ -42,8 +43,11 @@ const report = (what) => (e) => console.error(`${what} failed`, e);
 function renderTab(tab) {
   tab.tabEl.classList.toggle('active', tab === active);
   tab.tabEl.classList.toggle('attention', tab.attention);
-  tab.tabEl.classList.toggle('approvable', tab.attention && tab.approvable);
-  tab.tabEl.querySelector('.title').textContent = tab.title;
+  tab.tabEl.classList.toggle('approvable', (tab.attention && tab.approvable) || tab.agent === 'permission');
+  for (const s of ['working', 'permission', 'done']) tab.tabEl.classList.toggle(`agent-${s}`, tab.agent === s);
+  tab.tabEl.querySelector('.title').textContent = tab.title.replace(/^[^\p{L}\p{N}~\\/.]+\s*/u, '') || tab.title;
+  tab.tabEl.querySelector('.status').textContent =
+    { working: tab.agentStatus, permission: 'Needs your permission', done: 'Done' }[tab.agent] ?? '';
   tab.tabEl.title = tab.cwd ?? tab.path ?? tab.title;
   const bar = tab.tabEl.querySelector('.progress');
   if (tab.progress === 'none') delete tab.tabEl.dataset.progress;
@@ -55,6 +59,7 @@ function activate(tab) {
   const prev = active;
   active = tab;
   tab.attention = false;
+  if (tab.agent === 'done') tab.agent = null; // seen
   if (prev) {
     prev.el.classList.remove('active');
     renderTab(prev);
@@ -67,7 +72,7 @@ function activate(tab) {
 function makeTabEl(tab) {
   const el = document.createElement('div');
   el.className = 'tab';
-  el.innerHTML = '<span class="glyph"></span><span class="dot"></span><span class="title"></span><button class="approve" title="Approve: sends Enter to the agent">✓ Approve</button><button class="close" title="Close (Ctrl+Shift+W)">×</button><span class="progress"></span>';
+  el.innerHTML = '<span class="glyph"></span><span class="dot"></span><span class="spin">✻</span><span class="text"><span class="title"></span><span class="status"></span></span><button class="approve" title="Approve: sends Enter to the agent">✓ Approve</button><button class="close" title="Close (Ctrl+Shift+W)">×</button><span class="progress"></span>';
   el.querySelector('.glyph').textContent = tab.glyph;
   el.addEventListener('pointerdown', (e) => {
     if (e.button === 1) return closeTab(tab);
@@ -79,8 +84,11 @@ function makeTabEl(tab) {
       if (Math.abs(mv.clientY - e.clientY) > 60) return; // heading out: tear-off, not reorder
       reorder(tab, mv.clientX);
     };
-    el.onpointerup = (up) => {
+    el.onpointerup = async (up) => {
       el.onpointerup = el.onpointermove = null;
+      const outside = up.clientX < 0 || up.clientY < 0 || up.clientX > innerWidth || up.clientY > innerHeight;
+      const target = outside && (await windowAt(up.screenX, up.screenY).catch(() => null));
+      if (target) return mergeInto(target, tab);
       const far = Math.abs(up.clientY - e.clientY) > 60 || up.clientX < 0 || up.clientX > innerWidth;
       if (far && tabs.length > 1) tearOff(tab, up.screenX, up.screenY);
     };
@@ -101,8 +109,32 @@ function reorder(tab, x) {
   if (tabs.indexOf(tab) === to) return;
   tabs.splice(tabs.indexOf(tab), 1);
   tabs.splice(to, 0, tab);
-  tabsEl.insertBefore(tab.tabEl, tabs[to + 1]?.tabEl ?? null);
+  syncOrder(); // CSS order, not a DOM move: moving the element would drop the drag's pointer capture
 }
+
+const syncOrder = () => tabs.forEach((t, i) => (t.tabEl.style.order = i));
+
+/** Another MABO window under screen point (x, y), if any. */
+async function windowAt(x, y) {
+  const px = x * devicePixelRatio; // ponytail: assumes both windows are on monitors with the same scale
+  const py = y * devicePixelRatio;
+  for (const w of await getAllWebviewWindows()) {
+    if (w.label === win.label) continue;
+    const [p, s] = await Promise.all([w.outerPosition(), w.outerSize()]);
+    if (px >= p.x && px < p.x + s.width && py >= p.y && py < p.y + s.height) return w;
+  }
+  return null;
+}
+
+/** Hands a tab to another window (dropped on it); this window closes when it was its last tab. */
+async function mergeInto(w, tab) {
+  await emitTo(w.label, 'adopt-tab', tabParams(tab));
+  tab.moved = true;
+  closeTab(tab);
+  w.setFocus().catch(() => {});
+}
+
+const tabParams = (tab) => (tab.kind === 'doc' ? { doc: tab.path } : { attach: tab.id, cwd: tab.cwd ?? '', title: tab.title });
 
 /** One-click yes to an agent's permission prompt: Enter picks its highlighted (first) option. */
 function approve(tab) {
@@ -114,9 +146,8 @@ function approve(tab) {
 
 /** Moves a tab into a new MABO window; a running shell keeps running there. */
 function tearOff(tab, x, y) {
-  const params = tab.kind === 'doc' ? { doc: tab.path } : { attach: tab.id, cwd: tab.cwd ?? '', title: tab.title };
   const w = new WebviewWindow(`mabo-${Date.now()}`, {
-    url: `index.html?${new URLSearchParams(params)}`,
+    url: `index.html?${new URLSearchParams(tabParams(tab))}`,
     title: 'MABO',
     x: Math.max(0, x - 160),
     y: Math.max(0, y - 20),
@@ -192,6 +223,7 @@ async function newTab(cwd = null, attach = null, title = null) {
     },
   });
   attachCdComplete(tab, showMenu);
+  watchAgent(tab, onAgent);
   if (attach == null) tab.launcher = attachLauncher(tab, (data) => invoke('pty_write', { id, data }).catch(report('launcher')));
   term.attachCustomKeyEventHandler((e) => handleKey(e, tab));
   term.onData((data) => invoke('pty_write', { id, data }).catch(() => {}));
@@ -223,6 +255,7 @@ function addTab(tab, besideActive) {
   const at = besideActive && active ? tabs.indexOf(active) + 1 : tabs.length;
   tabsEl.insertBefore(tab.tabEl, tabs[at]?.tabEl ?? null);
   tabs.splice(at, 0, tab);
+  syncOrder();
 }
 
 function openPath(path) {
@@ -361,6 +394,19 @@ function onNotify(tab, title, body) {
   win.requestUserAttention(UserAttentionType.Informational).catch(() => {});
   // The bell only badges; real notifications (OSC 9/777/99) also toast.
   if (body != null && canNotify) sendNotification({ title: title || tab.title, body: body || 'Needs your attention' });
+}
+
+/** Claude state from its screen: working (orange ✻), permission (orange blink), done (green until seen). */
+function onAgent(tab, { working, permission, status }) {
+  const prev = tab.agent;
+  const watching = tab === active && document.hasFocus();
+  if (permission) tab.agent = 'permission';
+  else if (working) tab.agent = 'working';
+  else if (prev === 'working' || prev === 'permission') tab.agent = watching ? null : 'done';
+  tab.agentStatus = status;
+  renderTab(tab);
+  const arrived = tab.agent !== prev && (tab.agent === 'permission' || tab.agent === 'done');
+  if (arrived && !document.hasFocus()) win.requestUserAttention(UserAttentionType.Informational).catch(() => {});
 }
 
 function onProgress(tab, state, percent) {
@@ -534,7 +580,14 @@ document.getElementById('titlebar').addEventListener('dblclick', (e) => {
 
 new ResizeObserver(() => active?.fit?.fit()).observe(termsEl);
 window.addEventListener('focus', () => {
-  if (active?.attention) activate(active);
+  if (active?.attention || active?.agent === 'done') activate(active);
+});
+
+// A tab dropped here from another MABO window.
+win.listen('adopt-tab', ({ payload: p }) => {
+  if (p.doc) openPath(p.doc);
+  else newTab(p.cwd || null, Number(p.attach), p.title);
+  win.setFocus().catch(() => {});
 });
 
 // "Open MABO here" while MABO is already running: new tab in that folder.

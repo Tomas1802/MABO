@@ -1,4 +1,6 @@
 :root {
+  --claude: #d97757; /* Claude's working orange */
+  --done: #2ea043;
   --bg: #1a1b26;
   --fg: #c0caf5;
   --accent: #7aa2f7;
@@ -30,7 +32,7 @@ body { display: flex; flex-direction: column; }
   position: relative;
   display: flex;
   align-items: center;
-  height: 44px;
+  height: 50px;
   flex: none;
   padding-left: 10px;
   background: var(--bg);
@@ -47,9 +49,9 @@ body { display: flex; flex-direction: column; }
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 28px;
-  max-width: 200px;
-  min-width: 96px;
+  height: 36px;
+  max-width: 240px;
+  min-width: 110px;
   padding: 0 6px 0 10px;
   border-radius: 9px;
   color: var(--muted);
@@ -75,8 +77,16 @@ body { display: flex; flex-direction: column; }
 }
 .tab.active .glyph { color: var(--accent); }
 
+.tab .text { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; line-height: 1.2; }
+.tab .status {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.tab .status:empty { display: none; }
 .tab .title {
-  flex: 1;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -117,7 +127,28 @@ body { display: flex; flex-direction: column; }
 }
 .tab .approve:hover { filter: brightness(1.15); }
 .tab.approvable .approve { display: block; }
-.tab.approvable { max-width: 260px; }
+.tab.approvable { max-width: 320px; }
+
+/* ---------- Claude state (read from its screen) ---------- */
+.tab .spin { display: none; color: var(--claude); font-size: 13px; font-weight: 700; line-height: 1; }
+.tab.agent-working, .tab.agent-permission, .tab.agent-done { max-width: 320px; }
+.tab.agent-working .glyph { display: none; }
+.tab.agent-working .spin { display: block; animation: spin 2.4s linear infinite, pulse 1.2s ease-in-out infinite; }
+.tab.agent-working .status { color: var(--claude); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.tab.agent-permission { color: var(--fg); animation: blink-claude 0.9s ease-in-out infinite; }
+.tab.agent-permission .status { color: inherit; font-weight: 600; }
+.tab.agent-permission .approve { background: var(--bg); color: var(--claude); }
+@keyframes blink-claude {
+  0%, 100% { background: color-mix(in srgb, var(--claude) 20%, transparent); box-shadow: inset 0 0 0 1px var(--claude); }
+  50% { background: var(--claude); color: #fff; box-shadow: 0 0 18px color-mix(in srgb, var(--claude) 70%, transparent); }
+}
+.tab.agent-done, .tab.agent-done:hover {
+  color: #fff;
+  background: var(--done);
+  box-shadow: 0 0 14px -2px color-mix(in srgb, var(--done) 70%, transparent);
+}
+.tab.agent-done .glyph, .tab.agent-done .status { color: inherit; }
 
 @keyframes pulse { 50% { opacity: 0.35; } }
 /* Whole tab flashes solid amber. */

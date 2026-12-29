@@ -10,7 +10,32 @@ const looksLikePath = (s) =>
 /** Tokens of buffer row `y` (0-based) as { y, x, text } with x 0-based. */
 function tokens(term, y) {
   const text = term.buffer.active.getLine(y)?.translateToString(true) ?? '';
-  return { len: text.length, list: [...text.matchAll(TOKEN)].map((m) => ({ y, x: m.index, text: m[0] })) };
+  return { text, len: text.length, list: [...text.matchAll(TOKEN)].map((m) => ({ y, x: m.index, text: m[0] })) };
+}
+
+const START = /[A-Za-z]:[\\/]|~[\\/]|\\\\/g;
+const STOP = /["'`<>|]|\s{2}/;
+const MAX_WORDS = 8;
+
+/**
+ * Paths with spaces on row `y` ("C:\Users\me\My file.txt"): from each drive/home start, cut at a
+ * quote or double space, the joins of 2..8 words, longest first. ponytail: one row only, no wrap joining.
+ */
+export function spacedCandidates(text, y) {
+  const groups = [];
+  for (const m of text.matchAll(START)) {
+    let rest = text.slice(m.index);
+    const stop = rest.slice(1).search(STOP);
+    if (stop >= 0) rest = rest.slice(0, stop + 1);
+    const words = rest.split(' ');
+    const parts = [];
+    for (let k = Math.min(words.length, MAX_WORDS); k >= 2; k--) {
+      const t = words.slice(0, k).join(' ').replace(/[.,;:)\]]+$/, '');
+      if (t.includes(' ')) parts.push([{ y, x: m.index, text: t }]);
+    }
+    if (parts.length) groups.push(parts);
+  }
+  return groups;
 }
 
 /** Pieces a token may continue with: last token of the rows above / first token of the rows below. */
@@ -57,7 +82,8 @@ export function fileLinkProvider(term, getCwd, onOpen) {
       const groups = row.list
         .map((hit) => candidates(hit, wrapPieces(term, y - 1, hit, row)))
         .map((parts) => parts.filter((p) => looksLikePath(p.map((t) => t.text).join(''))))
-        .filter((parts) => parts.length);
+        .filter((parts) => parts.length)
+        .concat(spacedCandidates(row.text, y - 1));
       if (!groups.length) return callback(undefined);
       try {
         const flat = groups.flat();
